@@ -83,6 +83,7 @@ export default defineConfig({
         'tool-stats': resolve(__dirname, 'src/cli/toolStats.ts'),
         'stall-scan': resolve(__dirname, 'src/cli/stallScan.ts'),
         'subagent-scan': resolve(__dirname, 'src/cli/subagentScan.ts'),
+        'quota-monitor': resolve(__dirname, 'src/cli/quotaMonitor.ts'),
       },
       output: {
         format: 'es',

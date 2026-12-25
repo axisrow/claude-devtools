@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { resolveProjectDir, g as getProjectsBasePath, f as formatTokensCompact, pad, padL, short, d as decodePath, n as normalizeDriveLetter, t as translateWslMountPath, b as estimateContentTokens, e as extractSessionId } from "./session-audit.js";
+import { resolveProjectDir, g as getProjectsBasePath, f as formatTokensCompact, pad, padL, short, d as decodePath, n as normalizeDriveLetter, t as translateWslMountPath, h as estimateContentTokens, e as extractSessionId } from "./session-audit.js";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
