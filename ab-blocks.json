@@ -93,21 +93,31 @@
     "block": "A2",
     "kind": "cold",
     "start_quota": 18,
-    "end_quota": 20,
-    "delta_pp": 2,
-    "calls": 9,
+    "end_quota": 21,
+    "delta_pp": 3,
+    "calls": 13,
     "usage": {
-      "input_tokens": 4358093,
+      "input_tokens": 6295448,
       "cache_creation_input_tokens": 0,
       "cache_read_input_tokens": 0,
-      "output_tokens": 354
+      "output_tokens": 441
     },
-    "sum_tokens": 4358447,
-    "tokens_per_pp": 2179223.5,
-    "lower_tokens_per_pp": 1936982.5,
-    "upper_tokens_per_pp": 2421233.5,
+    "sum_tokens": 6295889,
+    "tokens_per_pp": 2098629.6666666665,
+    "lower_tokens_per_pp": 1937234.3333333333,
+    "upper_tokens_per_pp": 2259969.6666666665,
     "start_boundary_n": 53,
-    "end_boundary_n": 62,
-    "protocol_status": "stopped early: final response 107 output tokens exceeded predeclared 100-token guard; 2 fully observed points retained as sensitivity analysis, not a fully completed 3-point block"
+    "end_boundary_n": 66,
+    "provider_hour": {
+      "time": "2026-12-25T16:09:22.611466+08:00",
+      "hour": "2026-12-25 16:00",
+      "calls": 0,
+      "tokens": 0,
+      "models": {
+        "GLM-5.4": 0,
+        "GLM-5.3-Flash": 0
+      }
+    },
+    "protocol_status": "Original guard interrupted after call 62 (107 output tokens vs 100); continuation explicitly approved, same window/unchanged quota validated; 150-output-token guard for final 1pp. Sensitivity analysis only."
   }
 ]
