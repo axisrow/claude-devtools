@@ -1,0 +1,113 @@
+[
+  {
+    "block": "A1",
+    "kind": "cold",
+    "start_quota": 7,
+    "end_quota": 10,
+    "delta_pp": 3,
+    "calls": 13,
+    "usage": {
+      "input_tokens": 6296128,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 227
+    },
+    "sum_tokens": 6296355,
+    "tokens_per_pp": 2098785.0,
+    "lower_tokens_per_pp": 1937449.6666666667,
+    "upper_tokens_per_pp": 2260234.0,
+    "start_boundary_n": 4,
+    "end_boundary_n": 17,
+    "provider_hour": {
+      "time": "2026-12-25T15:51:25.460328+08:00",
+      "hour": "2026-12-25 15:00",
+      "calls": 53,
+      "tokens": 19893880,
+      "models": {
+        "GLM-5.4": 19893880,
+        "GLM-5.3-Flash": 0
+      }
+    }
+  },
+  {
+    "block": "B1",
+    "kind": "cache",
+    "start_quota": 11,
+    "end_quota": 14,
+    "delta_pp": 3,
+    "calls": 13,
+    "usage": {
+      "input_tokens": 707,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 6294400,
+      "output_tokens": 39
+    },
+    "sum_tokens": 6295146,
+    "tokens_per_pp": 2098382.0,
+    "lower_tokens_per_pp": 1936928.0,
+    "upper_tokens_per_pp": 2259749.3333333335,
+    "start_boundary_n": 22,
+    "end_boundary_n": 35,
+    "provider_hour": {
+      "time": "2026-12-25T15:54:57.362555+08:00",
+      "hour": "2026-12-25 15:00",
+      "calls": 53,
+      "tokens": 19893880,
+      "models": {
+        "GLM-5.4": 19893880,
+        "GLM-5.3-Flash": 0
+      }
+    }
+  },
+  {
+    "block": "B2",
+    "kind": "cache",
+    "start_quota": 14,
+    "end_quota": 17,
+    "delta_pp": 3,
+    "calls": 13,
+    "usage": {
+      "input_tokens": 695,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 6297792,
+      "output_tokens": 39
+    },
+    "sum_tokens": 6298526,
+    "tokens_per_pp": 2099508.6666666665,
+    "lower_tokens_per_pp": 1937968.0,
+    "upper_tokens_per_pp": 2260962.6666666665,
+    "start_boundary_n": 35,
+    "end_boundary_n": 48,
+    "provider_hour": {
+      "time": "2026-12-25T15:57:14.478461+08:00",
+      "hour": "2026-12-25 15:00",
+      "calls": 53,
+      "tokens": 19893880,
+      "models": {
+        "GLM-5.4": 19893880,
+        "GLM-5.3-Flash": 0
+      }
+    }
+  },
+  {
+    "block": "A2",
+    "kind": "cold",
+    "start_quota": 18,
+    "end_quota": 20,
+    "delta_pp": 2,
+    "calls": 9,
+    "usage": {
+      "input_tokens": 4358093,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 354
+    },
+    "sum_tokens": 4358447,
+    "tokens_per_pp": 2179223.5,
+    "lower_tokens_per_pp": 1936982.5,
+    "upper_tokens_per_pp": 2421233.5,
+    "start_boundary_n": 53,
+    "end_boundary_n": 62,
+    "protocol_status": "stopped early: final response 107 output tokens exceeded predeclared 100-token guard; 2 fully observed points retained as sensitivity analysis, not a fully completed 3-point block"
+  }
+]

@@ -1,0 +1,9 @@
+session,role,before_tools,peak_tools,before_bash,peak_bash,peak_model_calls,peak_cache_read,peak_new_input,peak_output,exact_repeat_args,exact_repeat_args_result
+S01,reviewer,0,97,0,22,48,7058112,256450,81095,0,0
+S01,worker,146,75,95,41,43,32207680,56754,31465,7,0
+S03,reviewer,106,31,37,25,13,3755776,57808,32885,0,0
+S03,worker,124,88,73,46,66,16789760,61882,34455,0,0
+S02,reviewer,94,41,24,15,16,2502144,66050,25514,1,1
+S02,worker,31,123,22,60,75,28887936,64290,44310,6,1
+S04,worker,53,138,29,45,58,18550400,194916,118522,1,0
+S04,reviewer,75,0,17,0,0,0,0,0,0,0
