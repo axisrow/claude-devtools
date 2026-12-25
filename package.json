@@ -23,7 +23,8 @@
     "bell-stats": "dist-cli/bell-stats.js",
     "tool-stats": "dist-cli/tool-stats.js",
     "stall-scan": "dist-cli/stall-scan.js",
-    "subagent-scan": "dist-cli/subagent-scan.js"
+    "subagent-scan": "dist-cli/subagent-scan.js",
+    "quota-monitor": "dist-cli/quota-monitor.js"
   },
   "files": [
     "dist-cli"
