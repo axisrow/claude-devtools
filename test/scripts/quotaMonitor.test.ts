@@ -85,6 +85,19 @@ const retry429 = (s: number) => ({
   error: { status: 429, message: '429 {"error":{"code":"1308"}}' },
   retryInMs: 500,
 });
+/** a terminal error of another kind — tells apart from the 429 carriers */
+const terminal503 = (s: number) => ({
+  type: 'assistant',
+  timestamp: at(s),
+  isApiErrorMessage: true,
+  apiErrorStatus: '503',
+  message: {
+    id: `err503-${s}`,
+    model: '<synthetic>',
+    usage: usage(0, 0, 0, 0),
+    content: [{ type: 'text', text: 'API Error: 503 overloaded' }],
+  },
+});
 
 const roots: string[] = [];
 const tmpRoot = (): string => {
@@ -232,6 +245,62 @@ describe('quota-monitor scan — attempts, digests, ledger dedup', () => {
     // a fresh attempt (< --stale-minutes) raises nothing
     const fresh = await buckets(root, [], T0 + 60_000);
     expect(fresh.events.map((e) => e.type)).toEqual(['carrier_gap']);
+  });
+
+  it('a retry event between a failed attempt and its successful retry explains the failed attempt, nothing else', async () => {
+    const root = tmpRoot();
+    write(root, join(PROJ, file), [
+      // a request that had already completed when the later errors were written
+      attempt(100, 'x1', 'dx'),
+      completion(110, 'x1', 'mx', usage(1, 10, 0, 1)),
+      // a request that failed for another reason — keeps its own status
+      attempt(200, 'y1', 'dy'),
+      terminal503(210),
+      // failed attempt → retry event → successful retry of the same digest
+      attempt(300, 'a2', 'd2'),
+      retry429(301),
+      attempt(304, 'a3', 'd2'),
+      completion(310, 'a3', 'm2', usage(30, 2000, 100, 40)),
+      // a request that never completes
+      attempt(600, 'f1', 'e1'),
+      terminal429(650),
+    ]);
+    const r = await buckets(root, ['--fail-attempts', '1']);
+    // "done" is judged at the moment of the error, not over the whole file —
+    // otherwise the retry event is unlinked, or lands on dy and rewrites its key
+    expect(r.gaps.unlinkedErrors).toBe(0);
+    expect(r.totals).toMatchObject({
+      completed: 2,
+      attempts: 5,
+      digests: 4,
+      retries: 1,
+      linkedAttempts: 3,
+      failedAttempts: 2,
+      failedDigests: 2,
+      retryEvents: 1,
+      errors: 2,
+    });
+    const reasons = r.events.filter((e) => e.type === 'failed_digest').map((e) => e.reason);
+    expect(reasons).toHaveLength(2);
+    expect(reasons[0]).toContain('1 attempts, 503, no completed output');
+    expect(reasons[1]).toContain('1 attempts, 429:1308, no completed output');
+    // the minimal shape: a failed attempt, its retry event, the successful retry
+    const repro = tmpRoot();
+    write(repro, join(PROJ, file), [
+      attempt(300, 'a2', 'd2'),
+      retry429(301),
+      attempt(304, 'a3', 'd2'),
+      completion(310, 'a3', 'm2', usage(30, 2000, 100, 40)),
+    ]);
+    const minimal = await buckets(repro);
+    expect(minimal.gaps.unlinkedErrors).toBe(0);
+    expect(minimal.totals).toMatchObject({
+      completed: 1,
+      attempts: 2,
+      retries: 1,
+      retryEvents: 1,
+      failedAttempts: 0,
+    });
   });
 
   it('disordered lines and duplicate ids change nothing but the gap counters', async () => {
@@ -495,7 +564,20 @@ describe('quota-monitor scan — 429 / 1308, as-of, roles, subagents', () => {
 
   it('subagent transcripts are their own rows under the parent session id; mirrored sidechain copies are skipped', async () => {
     const root = tmpRoot();
-    const call = [attempt(10, 's1', 'sd'), completion(20, 's1', 'sm', usage(5, 500, 0, 5))];
+    const sub = [
+      attempt(10, 's1', 'sd'),
+      completion(20, 's1', 'sm', usage(5, 500, 0, 5)),
+      // a request of the subagent that fails: a retried attempt, then the terminal error
+      attempt(60, 'sf1', 'se'),
+      retry429(61),
+      terminal429(70),
+    ];
+    // the parent mirrors the subagent's completion and error carriers on its own
+    // clock, but not its attempts — none of the copies may count a second time
+    const secs = (l: { timestamp: string }): number => (Date.parse(l.timestamp) - T0) / 1000;
+    const mirror = sub
+      .filter((l) => l.type !== 'api-request')
+      .map((l) => ({ ...l, timestamp: at(secs(l) + 5), isSidechain: true }));
     write(root, join(PROJ, file), [
       { type: 'user', timestamp: at(0), message: { role: 'user', content: 'Задача: синтетика' } },
       {
@@ -504,14 +586,46 @@ describe('quota-monitor scan — 429 / 1308, as-of, roles, subagents', () => {
         credential: 'secret-token-value-0123456789',
         timestamp: at(0),
       },
+      // the parent's own request, still unfinished at the cutoff
       attempt(30, 'p1', 'pd'),
-      completion(40, 'p1', 'pm', usage(2, 200, 0, 2)),
-      // the parent mirrors the subagent's line — must not be billed a second time
-      completion(20, 's1', 'sm', usage(5, 500, 0, 5), { isSidechain: true }),
+      ...mirror,
     ]);
-    write(root, join(PROJ, SID, 'subagents', 'workflows', 'wf_1', 'agent-x.jsonl'), call);
-    const r = await buckets(root);
-    expect(r.totals).toMatchObject({ completed: 2, attempts: 2, cacheRead: 700 });
+    write(root, join(PROJ, SID, 'subagents', 'workflows', 'wf_1', 'agent-x.jsonl'), sub);
+    const r = await buckets(root, ['--fail-attempts', '1']);
+    expect(r.totals).toMatchObject({
+      completed: 1,
+      attempts: 3,
+      digests: 3,
+      failedAttempts: 1,
+      failedDigests: 1,
+      retryEvents: 1,
+      errors: 1,
+      pendingAttempts: 1,
+      pendingDigests: 1,
+      cacheRead: 500,
+    });
+    expect(r.gaps.unlinkedErrors).toBe(0);
+    const totals = (role: string): Report['sessions'][number]['totals'] | undefined =>
+      r.sessions.find((s) => s.role === role)?.totals;
+    expect(totals('subagent')).toMatchObject({
+      completed: 1,
+      failedAttempts: 1,
+      errors: 1,
+      retryEvents: 1,
+      pendingAttempts: 0,
+    });
+    // the mirrored terminal error must not turn the parent's own pending request into a failed one
+    expect(totals('worker')).toMatchObject({
+      completed: 0,
+      failedAttempts: 0,
+      errors: 0,
+      retryEvents: 0,
+      pendingAttempts: 1,
+    });
+    expect(r.events.map((e) => e.type)).toEqual(['failed_digest', 'stale_attempt']);
+    // the failed request is the subagent's, the stale one the parent's own
+    expect(r.events[0].subject).toContain('(subagent)');
+    expect(r.events[1].subject).toContain('(worker)');
     expect(
       r.sessions
         .map((s) => [s.role, s.sessionId, s.agent ?? null, s.roleSource])
@@ -587,10 +701,76 @@ describe('quota-monitor time zone and args', () => {
       kolkata(Date.parse('2026-12-25T11:00:00Z'))
     );
     expect(kolkata(Date.parse('2026-12-25T11:00:00Z'))).toBe(Date.parse('2026-12-25T10:30:00Z'));
-    // and a DST zone really follows its transitions (US DST starts 2026-03-08)
+    // and a DST zone really follows its transitions (US DST starts 2026-03-08,
+    // 02:00 EST → 03:00 EDT)
     const ny = parseTz('America/New_York')!;
     expect(tzOffsetMs(ny, Date.parse('2026-03-07T12:00:00Z'))).toBe(-5 * hour);
     expect(tzOffsetMs(ny, Date.parse('2026-03-08T12:00:00Z'))).toBe(-4 * hour);
+    // bucket keys around the transition: one offset per instant. The hours after
+    // the switch must not be keyed by the pre-switch offset (… 07:05Z → 08:00Z).
+    const nyHour = makeBucketer(ny, hour);
+    expect(nyHour(Date.parse('2026-03-08T06:30:00Z'))).toBe(Date.parse('2026-03-08T06:00:00Z')); // 01:30 EST
+    expect(nyHour(Date.parse('2026-03-08T07:05:00Z'))).toBe(Date.parse('2026-03-08T07:00:00Z')); // 03:05 EDT
+    expect(nyHour(Date.parse('2026-03-08T10:59:59Z'))).toBe(Date.parse('2026-03-08T10:00:00Z')); // 06:59 EDT
+    expect(nyHour(Date.parse('2026-03-08T11:00:00Z'))).toBe(Date.parse('2026-03-08T11:00:00Z')); // 07:00 EDT
+    expect(formatLocal(ny, nyHour(Date.parse('2026-03-08T07:05:00Z')))).toBe('2026-03-08 03:00');
+    // zone-local input reads the offset at that instant, not at the same digits as UTC
+    expect(parseTime('2026-03-07T03:30', ny)).toBe(Date.parse('2026-03-07T08:30:00Z')); // EST
+    expect(parseTime('2026-03-08T03:30', ny)).toBe(Date.parse('2026-03-08T07:30:00Z')); // EDT
+  });
+
+  it('the bucket table stays consecutive when the window crosses a DST transition', async () => {
+    const root = tmpRoot();
+    const callAt = (iso: string, n: number): unknown[] => [
+      {
+        type: 'api-request',
+        id: `a${n}`,
+        requestDigest: `d${n}`,
+        timestamp: iso,
+        params: { model: 'glm-5.4' },
+      },
+      {
+        type: 'assistant',
+        timestamp: iso,
+        requestRef: `a${n}`,
+        message: { id: `m${n}`, model: 'glm-5.4', usage: usage(1, 10, 0, 1), content: [] },
+      },
+    ];
+    write(root, join(PROJ, '33333333-3333-4333-8333-333333333333.jsonl'), [
+      ...callAt('2026-03-08T06:45:00Z', 1),
+      ...callAt('2026-03-08T07:15:00Z', 2),
+      ...callAt('2026-03-08T10:30:00Z', 3),
+      ...callAt('2026-03-08T11:15:00Z', 4),
+    ]);
+    const r = JSON.parse(
+      (
+        await exec([
+          'buckets',
+          '--root',
+          root,
+          '--from',
+          '2026-03-08T06:30:00Z',
+          '--to',
+          '2026-03-08T11:30:00Z',
+          '--tz',
+          'America/New_York',
+          '--bucket-minutes',
+          '60',
+          '--json',
+        ])
+      ).out
+    ) as Report;
+    // six consecutive hour buckets from 06:00Z to 11:00Z — every call in a listed bucket
+    expect(r.buckets.map((b) => [b.start, b.local, b.completed])).toEqual([
+      ['2026-03-08T06:00:00.000Z', '2026-03-08 01:00', 1],
+      ['2026-03-08T07:00:00.000Z', '2026-03-08 03:00', 1],
+      ['2026-03-08T08:00:00.000Z', '2026-03-08 04:00', 0],
+      ['2026-03-08T09:00:00.000Z', '2026-03-08 05:00', 0],
+      ['2026-03-08T10:00:00.000Z', '2026-03-08 06:00', 1],
+      ['2026-03-08T11:00:00.000Z', '2026-03-08 07:00', 1],
+    ]);
+    expect(r.buckets.reduce((s, b) => s + b.completed, 0)).toBe(r.totals.completed);
+    expect(r.totals.completed).toBe(4);
   });
 
   it('zone-local times are read in --tz; zoned times are taken as they are', () => {
@@ -676,7 +856,42 @@ describe('quota-monitor time zone and args', () => {
           '--tz',
           '+08:00',
         ],
-        '--from',
+        "--from: cannot parse time 'nope'",
+      ],
+      // a malformed bound is an error, never silently replaced by a default window
+      [
+        ['buckets', '--root', root, '--to', 'nope', '--minutes', '31', '--tz', '+08:00'],
+        "--to: cannot parse time 'nope'",
+      ],
+      [
+        [
+          'buckets',
+          '--root',
+          root,
+          '--from',
+          'nope',
+          '--to',
+          '2026-12-25T14:00:00',
+          '--minutes',
+          '31',
+          '--tz',
+          '+08:00',
+        ],
+        "--from: cannot parse time 'nope'",
+      ],
+      [
+        [
+          'buckets',
+          '--root',
+          root,
+          '--from',
+          '2026-12-25T14:00:00',
+          '--to',
+          'nope',
+          '--tz',
+          '+08:00',
+        ],
+        "--to: cannot parse time 'nope'",
       ],
       [
         [
@@ -946,6 +1161,47 @@ describe('quota-monitor — incident replay (#156)', () => {
     expect(c.a.fromLocal).toBe('2026-12-25 13:26:32');
     expect(c.b.fromLocal).toBe('2026-12-25 14:00:10');
     expect(c.b.totals.completed).toBe(324);
+  });
+
+  it('the order of the samples in the file swaps neither the windows nor the deltas', async () => {
+    const reversed = join(root, 'two-samples-reversed.json');
+    writeFileSync(
+      reversed,
+      JSON.stringify([
+        { sampledAt: '2026-12-25T06:31:10Z', quota: { percentage: 100 } },
+        { sampledAt: '2026-12-25T05:57:32Z', quota: { percentage: 45 } },
+      ])
+    );
+    const c = JSON.parse(
+      (
+        await exec([
+          'compare',
+          '--root',
+          root,
+          '--samples',
+          reversed,
+          '--minutes',
+          '31',
+          '--tz',
+          '+08:00',
+          '--as-of',
+          '2026-12-25T14:57:00',
+          '--json',
+        ])
+      ).out
+    ) as CompareResult;
+    // A ends at the earlier sample, B at the later one — whatever the file order
+    expect(c.a).toMatchObject({ fromLocal: '2026-12-25 13:26:32', toLocal: '2026-12-25 13:57:32' });
+    expect(c.b).toMatchObject({ fromLocal: '2026-12-25 14:00:10', toLocal: '2026-12-25 14:31:10' });
+    expect(c.a.totals.completed).toBe(387);
+    expect(c.b.totals.completed).toBe(324);
+    // and the measured delta runs from the earlier sample to the later one
+    expect(c.provider?.samples.map((s) => s.quotaPct)).toEqual([45, 100]);
+    expect(c.provider?.deltas[0]).toMatchObject({
+      from: '2026-12-25T05:57:32Z',
+      to: '2026-12-25T06:31:10Z',
+      deltaPct: 55,
+    });
   });
 
   it('is deterministic across runs', async () => {

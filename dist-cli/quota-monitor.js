@@ -185,7 +185,8 @@ function parseSamplesText(text, fallbackTime = null) {
     }
     return normalizeSample(item, fallbackTime);
   });
-  return { samples, errors };
+  const rank = (s) => s.sampledAtMs ?? Number.MAX_SAFE_INTEGER;
+  return { samples: [...samples].sort((x, y) => rank(x) - rank(y)), errors };
 }
 const round2 = (n) => Math.round(n * 100) / 100;
 function sampleDeltas(samples) {
@@ -333,8 +334,8 @@ function formatLocal(tz, ms, withSeconds = false) {
 }
 function makeBucketer(tz, bucketMs) {
   return (ts) => {
-    const start = Math.floor((ts + tzOffsetMs(tz, ts)) / bucketMs) * bucketMs;
-    return start - tzOffsetMs(tz, start);
+    const off = tzOffsetMs(tz, ts);
+    return Math.floor((ts + off) / bucketMs) * bucketMs - off;
   };
 }
 function parseTime(s, tz) {
@@ -342,7 +343,9 @@ function parseTime(s, tz) {
   const local = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::(\d\d))?$/.exec(t);
   if (local) {
     const asUtc = Date.parse(`${local[1]}T${local[2]}:${local[3]}:${local[4] ?? "00"}Z`);
-    return Number.isNaN(asUtc) ? null : asUtc - tzOffsetMs(tz, asUtc);
+    if (Number.isNaN(asUtc)) return null;
+    const guess = asUtc - tzOffsetMs(tz, asUtc);
+    return asUtc - tzOffsetMs(tz, guess);
   }
   const ms = Date.parse(t);
   return Number.isNaN(ms) ? null : ms;
@@ -421,16 +424,17 @@ async function readEvents(file, o, skipSidechain) {
       }
       const model = m.message?.model ?? m.params?.model;
       const offModel = o.modelPrefix !== void 0 && model !== void 0 && !model.startsWith(o.modelPrefix);
+      const mirrored = m.isSidechain === true && skipSidechain;
       let carrier = true;
       if (m.type === "api-request") {
-        if (ts >= o.fromMs - o.lookbackMs && !offModel && typeof m.id === "string" && typeof m.requestDigest === "string")
+        if (!mirrored && ts >= o.fromMs - o.lookbackMs && !offModel && typeof m.id === "string" && typeof m.requestDigest === "string")
           ev.attempts.push({ ts, id: m.id, digest: m.requestDigest, model: m.params?.model });
       } else if (m.type === "assistant" && m.message?.usage && m.message.model === "<synthetic>") {
         const text = textOf(m.message.content);
-        if (text.startsWith(API_ERROR) && ts >= o.fromMs)
+        if (!mirrored && text.startsWith(API_ERROR) && ts >= o.fromMs)
           ev.errs.push({ ts, kind: "terminal", key: errorKey(text, m.apiErrorStatus) });
       } else if (m.type === "assistant" && m.message?.usage && typeof m.message.model === "string") {
-        if (ts >= o.fromMs && !offModel && !(m.isSidechain === true && skipSidechain)) {
+        if (ts >= o.fromMs && !offModel && !mirrored) {
           ev.models.add(m.message.model);
           ev.comps.push({
             ts,
@@ -440,7 +444,7 @@ async function readEvents(file, o, skipSidechain) {
           });
         }
       } else if (m.type === "system" && m.subtype === "api_error") {
-        if (ts >= o.fromMs)
+        if (!mirrored && ts >= o.fromMs)
           ev.errs.push({
             ts,
             kind: "retry",
@@ -449,7 +453,7 @@ async function readEvents(file, o, skipSidechain) {
       } else {
         carrier = false;
       }
-      if (carrier) {
+      if (carrier && !mirrored) {
         if (Number.isFinite(prevTs) && ts < prevTs) ev.disorder += 1;
         prevTs = ts;
       }
@@ -523,7 +527,6 @@ function analyzeEvents(ev, meta, o) {
     else byDigest.set(a.digest, [a]);
   }
   const dupAttemptLines = attempts.length - attById.size;
-  const doneDigests = /* @__PURE__ */ new Set();
   const doneLastTs = /* @__PURE__ */ new Map();
   const successful = /* @__PURE__ */ new Set();
   let unlinkedCalls = 0;
@@ -531,7 +534,6 @@ function analyzeEvents(ev, meta, o) {
     const a = r.ref !== void 0 ? attById.get(r.ref) : void 0;
     if (a) {
       successful.add(a.id);
-      doneDigests.add(a.digest);
       if (!doneLastTs.has(a.digest)) doneLastTs.set(a.digest, r.lastTs);
     }
     if (!inWindow(r.lastTs)) continue;
@@ -560,7 +562,8 @@ function analyzeEvents(ev, meta, o) {
     for (let j = ordered.length - 1; j >= 0; j -= 1) {
       const a = ordered[j];
       if (a.ts > e.ts) continue;
-      if (successful.has(a.id) || doneDigests.has(a.digest) || explained[e.kind].has(a.id))
+      const done = doneLastTs.get(a.digest);
+      if (successful.has(a.id) || done !== void 0 && done <= e.ts || explained[e.kind].has(a.id))
         continue;
       explained[e.kind].add(a.id);
       const g = errByDigest.get(a.digest);
@@ -1335,6 +1338,7 @@ async function run(args, deps = {}) {
   if (args.command === "buckets") {
     let toMs = time(args.to, "--to");
     let fromMs = time(args.from, "--from");
+    if (problems.length > 0) return fail(problems[0]);
     if (toMs === null && args.minutes !== null) toMs = nowMs;
     if (fromMs === null && args.minutes !== null && toMs !== null)
       fromMs = toMs - args.minutes * 6e4;

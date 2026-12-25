@@ -295,7 +295,11 @@ export function parseSamplesText(
     }
     return normalizeSample(item, fallbackTime);
   });
-  return { samples, errors };
+  // capture order — a file is not guaranteed chronological, and the compare
+  // windows, the deltas and the staleness check all read the series in order.
+  // Samples without a capture time keep their file order after the dated ones.
+  const rank = (s: ProviderSample): number => s.sampledAtMs ?? Number.MAX_SAFE_INTEGER;
+  return { samples: [...samples].sort((x, y) => rank(x) - rank(y)), errors };
 }
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;

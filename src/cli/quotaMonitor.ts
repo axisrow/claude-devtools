@@ -415,11 +415,14 @@ export function formatLocal(tz: Tz, ms: number, withSeconds = false): string {
   return `${get('year')}-${get('month')}-${get('day')} ${time}`;
 }
 
-/** Bucket start (UTC ms) of an instant: buckets align on the zone's wall clock. */
+/** Bucket start (UTC ms) of an instant: buckets align on the zone's wall clock.
+ * One offset per instant — the start is a wall-clock mark of that same offset,
+ * not an instant to re-evaluate (that would misfile the first hours after a
+ * DST transition). */
 export function makeBucketer(tz: Tz, bucketMs: number): (ts: number) => number {
   return (ts: number): number => {
-    const start = Math.floor((ts + tzOffsetMs(tz, ts)) / bucketMs) * bucketMs;
-    return start - tzOffsetMs(tz, start);
+    const off = tzOffsetMs(tz, ts);
+    return Math.floor((ts + off) / bucketMs) * bucketMs - off;
   };
 }
 
@@ -432,7 +435,11 @@ export function parseTime(s: string, tz: Tz): number | null {
   const local = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::(\d\d))?$/.exec(t);
   if (local) {
     const asUtc = Date.parse(`${local[1]}T${local[2]}:${local[3]}:${local[4] ?? '00'}Z`);
-    return Number.isNaN(asUtc) ? null : asUtc - tzOffsetMs(tz, asUtc);
+    if (Number.isNaN(asUtc)) return null;
+    // the offset of that wall-clock time, read at the instant itself — not at
+    // the same digits read as UTC, which sit hours away around a DST transition
+    const guess = asUtc - tzOffsetMs(tz, asUtc);
+    return asUtc - tzOffsetMs(tz, guess);
   }
   const ms = Date.parse(t);
   return Number.isNaN(ms) ? null : ms;
@@ -572,9 +579,13 @@ async function readEvents(
       const model = m.message?.model ?? m.params?.model;
       const offModel =
         o.modelPrefix !== undefined && model !== undefined && !model.startsWith(o.modelPrefix);
+      // a session with separate subagent transcripts skips every carrier copy
+      // embedded in its own file: completions AND the error lines the parent mirrors
+      const mirrored = m.isSidechain === true && skipSidechain;
       let carrier = true;
       if (m.type === 'api-request') {
         if (
+          !mirrored &&
           ts >= o.fromMs - o.lookbackMs &&
           !offModel &&
           typeof m.id === 'string' &&
@@ -584,14 +595,14 @@ async function readEvents(
       } else if (m.type === 'assistant' && m.message?.usage && m.message.model === '<synthetic>') {
         const text = textOf(m.message.content);
         // "No response requested." and other synthetic lines are not request errors
-        if (text.startsWith(API_ERROR) && ts >= o.fromMs)
+        if (!mirrored && text.startsWith(API_ERROR) && ts >= o.fromMs)
           ev.errs.push({ ts, kind: 'terminal', key: errorKey(text, m.apiErrorStatus) });
       } else if (
         m.type === 'assistant' &&
         m.message?.usage &&
         typeof m.message.model === 'string'
       ) {
-        if (ts >= o.fromMs && !offModel && !(m.isSidechain === true && skipSidechain)) {
+        if (ts >= o.fromMs && !offModel && !mirrored) {
           ev.models.add(m.message.model);
           ev.comps.push({
             ts,
@@ -601,7 +612,7 @@ async function readEvents(
           });
         }
       } else if (m.type === 'system' && m.subtype === 'api_error') {
-        if (ts >= o.fromMs)
+        if (!mirrored && ts >= o.fromMs)
           ev.errs.push({
             ts,
             kind: 'retry',
@@ -611,7 +622,7 @@ async function readEvents(
         carrier = false;
       }
       // the transcript is append-only, but not strictly time-ordered
-      if (carrier) {
+      if (carrier && !mirrored) {
         if (Number.isFinite(prevTs) && ts < prevTs) ev.disorder += 1;
         prevTs = ts;
       }
@@ -708,7 +719,6 @@ function analyzeEvents(
   }
   const dupAttemptLines = attempts.length - attById.size;
 
-  const doneDigests = new Set<string>();
   const doneLastTs = new Map<string, number>();
   const successful = new Set<string>();
   let unlinkedCalls = 0;
@@ -716,7 +726,6 @@ function analyzeEvents(
     const a = r.ref !== undefined ? attById.get(r.ref) : undefined;
     if (a) {
       successful.add(a.id);
-      doneDigests.add(a.digest);
       if (!doneLastTs.has(a.digest)) doneLastTs.set(a.digest, r.lastTs);
     }
     if (!inWindow(r.lastTs)) continue; // finishes after the window — not this window's call
@@ -748,7 +757,15 @@ function analyzeEvents(
     for (let j = ordered.length - 1; j >= 0; j -= 1) {
       const a = ordered[j];
       if (a.ts > e.ts) continue;
-      if (successful.has(a.id) || doneDigests.has(a.digest) || explained[e.kind].has(a.id))
+      // a request that had already completed when the error was written is not
+      // explained by it — but one that completed only later (a failed attempt,
+      // then a successful retry of the same digest) still is
+      const done = doneLastTs.get(a.digest);
+      if (
+        successful.has(a.id) ||
+        (done !== undefined && done <= e.ts) ||
+        explained[e.kind].has(a.id)
+      )
         continue;
       explained[e.kind].add(a.id);
       const g = errByDigest.get(a.digest);
@@ -1741,6 +1758,8 @@ export async function run(args: QmArgs, deps: Partial<RunDeps> = {}): Promise<nu
   if (args.command === 'buckets') {
     let toMs = time(args.to, '--to');
     let fromMs = time(args.from, '--from');
+    // a malformed bound is an error, never a bound silently replaced by a default
+    if (problems.length > 0) return fail(problems[0]);
     if (toMs === null && args.minutes !== null) toMs = nowMs; // --minutes N alone: the last N minutes
     if (fromMs === null && args.minutes !== null && toMs !== null)
       fromMs = toMs - args.minutes * 60_000;
