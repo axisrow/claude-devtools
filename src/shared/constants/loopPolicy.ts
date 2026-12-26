@@ -94,7 +94,7 @@ export interface LowGrowthEvidence {
 
 interface Action {
   name: string;
-  input: Record<string, unknown>;
+  input: Record<string, unknown> | undefined;
   result?: { content: string | unknown[]; isError: boolean };
 }
 
@@ -135,6 +135,9 @@ export function assessLowGrowth(durationMs: number, rounds: Action[][] = []): Lo
   };
   if (rounds.length < LOOP_MIN_STREAK || rounds.some((calls) => !calls.length)) return unknown;
   const actions = rounds.flat();
+  if (actions.some((action) => action.input === undefined)) {
+    return { ...unknown, reason: 'missing tool arguments' };
+  }
   // Compare full arguments and results, never a pipe stem or truncated preview.
   const keys = actions.map((a) => evidenceKey([a.name, a.input]));
   const distinct = new Set(keys).size;

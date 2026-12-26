@@ -1192,9 +1192,9 @@ export function computeFindings(
           Math.max(0, stallEnd.timestamp.getTime() - stallStart.timestamp.getTime()),
           stallRounds.map(
             (r) =>
-              requests?.[r.index - 1]?.toolCalls.map(({ id, name, input }) => ({
+              requests?.[r.index - 1]?.toolCalls.map(({ id, name, input, inputMissing }) => ({
                 name,
-                input,
+                input: inputMissing ? undefined : input,
                 result: results.get(id),
               })) ?? []
           )

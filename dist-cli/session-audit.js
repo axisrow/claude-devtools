@@ -885,6 +885,7 @@ function extractToolCalls(content) {
         id: block.id,
         name: block.name,
         input,
+        ...block.input == null ? { inputMissing: true } : {},
         isTask
       };
       if (isTask) {
@@ -4397,6 +4398,9 @@ function assessLowGrowth(durationMs, rounds = []) {
   };
   if (rounds.length < LOOP_MIN_STREAK || rounds.some((calls) => !calls.length)) return unknown;
   const actions = rounds.flat();
+  if (actions.some((action) => action.input === void 0)) {
+    return { ...unknown, reason: "missing tool arguments" };
+  }
   const keys = actions.map((a) => evidenceKey([a.name, a.input]));
   const distinct = new Set(keys).size;
   if (distinct === 1 && actions.every((a) => a.result?.isError && hasErrorDetail(a.result.content))) {
@@ -5248,9 +5252,9 @@ function computeFindings(messages, ledger, since, until, withSources = false) {
         const evidence = assessLowGrowth(
           Math.max(0, stallEnd.timestamp.getTime() - stallStart.timestamp.getTime()),
           stallRounds.map(
-            (r) => requests?.[r.index - 1]?.toolCalls.map(({ id, name, input }) => ({
+            (r) => requests?.[r.index - 1]?.toolCalls.map(({ id, name, input, inputMissing }) => ({
               name,
-              input,
+              input: inputMissing ? void 0 : input,
               result: results.get(id)
             })) ?? []
           )

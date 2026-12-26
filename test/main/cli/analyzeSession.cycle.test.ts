@@ -5,8 +5,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildLedger, computeFindings, turnVerdict } from '../../../src/cli/analyzeSession';
-import { extractToolResults } from '../../../src/main/utils/toolExtraction';
-import type { ParsedMessage } from '../../../src/main/types';
+import { extractToolCalls, extractToolResults } from '../../../src/main/utils/toolExtraction';
+import type { ContentBlock, ParsedMessage } from '../../../src/main/types';
 
 let seq = 0;
 const base = {
@@ -190,6 +190,33 @@ describe('low growth on a large cached context (#158)', () => {
       lowGrowth: { progress: 'unknown', rereadTokens: 2_001_400 },
     });
   });
+
+  it.each(['missing', 'one missing', 'null', 'explicit'] as const)(
+    'distinguishes unavailable arguments from explicit empty input (%s)',
+    (mode) => {
+      const { stall, findings } = analyze('failure', (i, request) => {
+        const block = { type: 'tool_use', id: `c${i}`, name: 'Bash' };
+        const missing = mode === 'missing' || (mode === 'one missing' && i === 4);
+        // Incomplete JSONL can omit the required input field.
+        request.toolCalls = extractToolCalls([
+          (missing ? block : { ...block, input: mode === 'null' ? null : {} }) as ContentBlock,
+        ]);
+      });
+      const explicit = mode === 'explicit';
+      expect(stall).toMatchObject({
+        kind: explicit ? 'waste' : 'observation',
+        tokensWasted: explicit ? 2_001_400 : 0,
+        lowGrowth: {
+          progress: explicit ? 'repeated_failure' : 'unknown',
+          confidence: explicit ? 'high' : 'low',
+          rereadTokens: 2_001_400,
+        },
+      });
+      expect(findings.map((f) => f.type)).toEqual(
+        expect.arrayContaining(['loop_streak', 'probe_no_progress'])
+      );
+    }
+  );
 
   it('ignores object key order in arguments and structured errors', () => {
     const { stall } = analyze('failure', (i, request, result) => {
