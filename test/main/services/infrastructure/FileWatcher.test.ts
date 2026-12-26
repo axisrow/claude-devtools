@@ -714,6 +714,26 @@ describe('FileWatcher', () => {
       await run();
       expect(notificationManager.addError).toHaveBeenCalledTimes(1);
 
+      // A new turn with distinct calls re-reading a large window is cost evidence only.
+      fs.appendFileSync(
+        filePath,
+        jsonlLine('u2', 'continue') +
+          [6, 7, 8, 9]
+            .map((i) =>
+              toolUseLine(`a${i}`, `t${i}`, 500_000 + i * 100).replace('/x/f', `/x/f${i}`)
+            )
+            .join(''),
+        'utf8'
+      );
+      await run();
+      expect(notificationManager.addError).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(notificationManager.addError).mock.calls[1][0]).toMatchObject({
+        source: 'low_growth',
+        triggerName: 'Low context growth',
+        message: expect.stringContaining('progress unknown'),
+        toolUseId: undefined,
+      });
+
       watcher.stop();
       fs.rmSync(tempDir, { recursive: true, force: true });
     });

@@ -271,7 +271,14 @@ describe('StallDetector', () => {
     ];
     expect(detector.feed('/s.jsonl', batch, threshold)).toBeNull(); // streak 3
 
-    const incident = detector.feed('/s.jsonl', [echoRound(4)], threshold);
+    const last = echoRound(4);
+    last.timestamp = new Date(last.timestamp.getTime() + 90_000);
+    const incident = detector.feed('/s.jsonl', [last], threshold);
+    expect(incident?.lowGrowth).toMatchObject({
+      progress: 'unknown',
+      confidence: 'low',
+      durationMs: 90_000,
+    });
     expect(incident).not.toBeNull();
     expect(incident?.count).toBe(4);
     expect(incident?.toolUseId).toBe('t5-0');

@@ -143,12 +143,14 @@ function detectorIncidentToError(args: {
   const loop = incident as LoopIncident;
   return createDetectedError({
     ...common,
-    source: 'loop',
+    // A group warning must not deduplicate a per-call error for the last tool.
+    toolUseId: kind === 'stall' ? undefined : common.toolUseId,
+    source: kind === 'stall' ? 'low_growth' : 'loop',
     message:
       kind === 'stall'
-        ? `${loop.key} ×${loop.count} · ${formatTokensCompact(loop.tokens)} — context not growing (echo-marker loop)`
+        ? `${loop.key} ×${loop.count} · ${formatTokensCompact(loop.tokens)} — progress unknown`
         : `${loop.key} ×${loop.count} · ${formatTokensCompact(loop.tokens)} — possible stuck loop`,
-    triggerName: kind === 'stall' ? 'Stall detected' : 'Loop detected',
+    triggerName: kind === 'stall' ? 'Low context growth' : 'Loop detected',
   });
 }
 
