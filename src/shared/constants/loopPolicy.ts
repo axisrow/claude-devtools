@@ -98,6 +98,33 @@ interface Action {
   result?: { content: string | unknown[]; isError: boolean };
 }
 
+/** JSON objects are unordered at every depth. Preserve array order and all fields. */
+function evidenceKey(value: unknown): string {
+  return JSON.stringify(value, (_, item: unknown) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+    const record = item as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(record)
+        .sort((a, b) => (a < b ? -1 : 1)) // unique keys, locale-independent order
+        .map((key) => [key, record[key]])
+    );
+  });
+}
+
+/** Missing tool_result content parses as an empty string, not proof of the same error. */
+function hasErrorDetail(content: string | unknown[]): boolean {
+  if (typeof content === 'string') return content.trim().length > 0;
+  return content.some((block) =>
+    typeof block === 'string'
+      ? block.trim().length > 0
+      : block !== null &&
+        typeof block === 'object' &&
+        'text' in block &&
+        typeof block.text === 'string' &&
+        block.text.trim().length > 0
+  );
+}
+
 /** Growth alone says nothing about progress. Live callers may have no results yet. */
 export function assessLowGrowth(durationMs: number, rounds: Action[][] = []): LowGrowthEvidence {
   const unknown: LowGrowthEvidence = {
@@ -109,11 +136,14 @@ export function assessLowGrowth(durationMs: number, rounds: Action[][] = []): Lo
   if (rounds.length < LOOP_MIN_STREAK || rounds.some((calls) => !calls.length)) return unknown;
   const actions = rounds.flat();
   // Compare full arguments and results, never a pipe stem or truncated preview.
-  const keys = actions.map((a) => JSON.stringify([a.name, a.input]));
+  const keys = actions.map((a) => evidenceKey([a.name, a.input]));
   const distinct = new Set(keys).size;
-  if (distinct === 1 && actions.every((a) => a.result?.isError)) {
-    const first = JSON.stringify(actions[0].result?.content);
-    if (actions.every((a) => JSON.stringify(a.result?.content) === first)) {
+  if (
+    distinct === 1 &&
+    actions.every((a) => a.result?.isError && hasErrorDetail(a.result.content))
+  ) {
+    const first = evidenceKey(actions[0].result?.content);
+    if (actions.every((a) => evidenceKey(a.result?.content) === first)) {
       return {
         progress: 'repeated_failure',
         confidence: 'high',

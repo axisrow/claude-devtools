@@ -4373,6 +4373,21 @@ function isStalledRound(prevContextTokens, contextTokens, outputTokens, toolCall
   delta >= 0 && // a shrinking window (compaction) is not a stall
   delta <= STALL_CONTEXT_DELTA_TOKENS && outputTokens <= WAIT_TICK_OUTPUT_TOKENS;
 }
+function evidenceKey(value) {
+  return JSON.stringify(value, (_, item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    const record = item;
+    return Object.fromEntries(
+      Object.keys(record).sort((a, b) => a < b ? -1 : 1).map((key) => [key, record[key]])
+    );
+  });
+}
+function hasErrorDetail(content) {
+  if (typeof content === "string") return content.trim().length > 0;
+  return content.some(
+    (block) => typeof block === "string" ? block.trim().length > 0 : block !== null && typeof block === "object" && "text" in block && typeof block.text === "string" && block.text.trim().length > 0
+  );
+}
 function assessLowGrowth(durationMs, rounds = []) {
   const unknown = {
     progress: "unknown",
@@ -4382,11 +4397,11 @@ function assessLowGrowth(durationMs, rounds = []) {
   };
   if (rounds.length < LOOP_MIN_STREAK || rounds.some((calls) => !calls.length)) return unknown;
   const actions = rounds.flat();
-  const keys = actions.map((a) => JSON.stringify([a.name, a.input]));
+  const keys = actions.map((a) => evidenceKey([a.name, a.input]));
   const distinct = new Set(keys).size;
-  if (distinct === 1 && actions.every((a) => a.result?.isError)) {
-    const first = JSON.stringify(actions[0].result?.content);
-    if (actions.every((a) => JSON.stringify(a.result?.content) === first)) {
+  if (distinct === 1 && actions.every((a) => a.result?.isError && hasErrorDetail(a.result.content))) {
+    const first = evidenceKey(actions[0].result?.content);
+    if (actions.every((a) => evidenceKey(a.result?.content) === first)) {
       return {
         progress: "repeated_failure",
         confidence: "high",

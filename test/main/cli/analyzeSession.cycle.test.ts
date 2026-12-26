@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildLedger, computeFindings, turnVerdict } from '../../../src/cli/analyzeSession';
+import { extractToolResults } from '../../../src/main/utils/toolExtraction';
 import type { ParsedMessage } from '../../../src/main/types';
 
 let seq = 0;
@@ -145,7 +146,10 @@ describe('buildLedger turn numbering parity', () => {
 });
 
 describe('low growth on a large cached context (#158)', () => {
-  function analyze(mode: 'failure' | 'work' | 'mixed' | 'changing errors' | 'repeat') {
+  function analyze(
+    mode: 'failure' | 'work' | 'mixed' | 'changing errors' | 'repeat',
+    customize?: (i: number, request: ParsedMessage, result: ParsedMessage) => void
+  ) {
     const repeated = mode !== 'work' && mode !== 'mixed';
     const messages = [msg({ type: 'user', content: 'fix it' })];
     for (let i = 1; i <= (repeated ? 5 : 6); i++) {
@@ -161,12 +165,74 @@ describe('low growth on a large cached context (#158)', () => {
       }
       result.toolResults[0].isError =
         mode === 'failure' || mode === 'changing errors' || (mode === 'mixed' && i === 4);
+      customize?.(i, request, result);
       messages.push(request, result);
     }
     const ledger = buildLedger(messages);
     const findings = computeFindings(messages, ledger);
     return { ledger, findings, stall: findings.find((f) => f.type === 'stall_streak') };
   }
+
+  it.each([
+    { content: '' },
+    { content: '  ' },
+    { content: [] },
+    { content: [{ type: 'text' as const, text: '' }] },
+  ])('does not confirm errors without evidence (%j)', ({ content }) => {
+    const { stall } = analyze('failure', (i, _, result) => {
+      result.toolResults = extractToolResults([
+        { type: 'tool_result', tool_use_id: `c${i}`, is_error: true, content },
+      ]);
+    });
+    expect(stall).toMatchObject({
+      kind: 'observation',
+      tokensWasted: 0,
+      lowGrowth: { progress: 'unknown', rereadTokens: 2_001_400 },
+    });
+  });
+
+  it('ignores object key order in arguments and structured errors', () => {
+    const { stall } = analyze('failure', (i, request, result) => {
+      request.toolCalls[0].input =
+        i % 2 ? { command: 'test', timeout: 10 } : { timeout: 10, command: 'test' };
+      result.toolResults[0].content = [
+        i % 2 ? { type: 'text', text: 'failed' } : { text: 'failed', type: 'text' },
+      ];
+    });
+    expect(stall).toMatchObject({
+      tokensWasted: 2_001_400,
+      lowGrowth: { progress: 'repeated_failure' },
+    });
+  });
+
+  it('preserves block order in error results', () => {
+    const { stall } = analyze('failure', (i, _, result) => {
+      result.toolResults[0].content = (i % 2 ? ['a', 'b'] : ['b', 'a']).map((text) => ({
+        type: 'text',
+        text,
+      }));
+    });
+    expect(stall?.lowGrowth?.progress).toBe('unknown');
+  });
+
+  it('does not count reordered identical edits as distinct progress', () => {
+    const { stall, findings } = analyze('repeat', (i, request) => {
+      const entries = Object.entries({
+        file_path: 'f',
+        old_string: 'a',
+        new_string: 'b',
+        replace_all: false,
+      });
+      request.toolCalls[0].name = 'Edit';
+      const offset = i % entries.length;
+      request.toolCalls[0].input = Object.fromEntries([
+        ...entries.slice(offset),
+        ...entries.slice(0, offset),
+      ]);
+    });
+    expect(stall?.lowGrowth?.progress).toBe('unknown');
+    expect(findings.some((f) => f.type === 'loop_streak')).toBe(true);
+  });
 
   it('keeps the measured exposure of distinct edits and checks out of waste', () => {
     const { ledger, findings, stall } = analyze('work');
