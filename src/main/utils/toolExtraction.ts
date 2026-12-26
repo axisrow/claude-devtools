@@ -25,6 +25,7 @@ export function extractToolCalls(content: ContentBlock[] | string): ToolCall[] {
         id: block.id,
         name: block.name,
         input,
+        ...(block.input == null ? { inputMissing: true } : {}),
         isTask,
       };
 

@@ -116,7 +116,7 @@ export const DisplayItemList = React.memo(function DisplayItemList({
       : flag.repeat
         ? `R${flag.index} · repeat`
         : flag.stalled
-          ? `R${flag.index} · stall · ${formatTokensCompact(flag.billed)}`
+          ? `R${flag.index} · low growth · ${formatTokensCompact(flag.billed)}`
           : `R${flag.index}`;
     roundDividers.set(
       rid,

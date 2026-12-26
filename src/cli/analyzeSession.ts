@@ -24,9 +24,11 @@ import { isParsedTeammateRelayMessage, isParsedUserChunkMessage } from '@main/ty
 import { deduplicateByRequestId, getTaskCalls, parseJsonlFile } from '@main/utils/jsonl';
 import { encodePath, extractSessionId, getProjectsBasePath } from '@main/utils/pathDecoder';
 import {
+  assessLowGrowth,
   isQuietTick,
   isStalledRound,
   LOOP_MIN_STREAK,
+  type LowGrowthEvidence,
   WAIT_LOOP_MIN_TICKS,
 } from '@shared/constants/loopPolicy';
 import { asText, bashStem, normalizeCallKey } from '@shared/utils/callKey';
@@ -117,6 +119,8 @@ export type FindingType =
 
 export interface Finding {
   type: FindingType;
+  /** Measured input exposure before waste allocation, including observations. */
+  lowGrowth?: LowGrowthEvidence & { rereadTokens: number; rounds: number };
   /** #84: 'waste' books redundant tokens; 'observation' reports a signal and books nothing */
   kind: 'waste' | 'observation';
   severity: 'low' | 'medium' | 'high';
@@ -185,7 +189,7 @@ export const WASTE_TYPE_PRIORITY: FindingType[] = [
   'oversized_output', // weakest claim — the data may be legitimately needed
   // round:<index> — the round's whole context
   'cache_dead', // the round billed entirely as fresh input
-  'stall_streak', // calls with no context growth
+  'stall_streak', // only repeated failures claim low-growth rounds
   'wait_loop', // idle quiet ticks
   'cycle_motif', // repeating motif rounds
 ];
@@ -849,6 +853,9 @@ export function computeFindings(
   const th = WASTE_THRESHOLDS;
   const pricer = residencyPricer(ledger);
 
+  // Round indices survive date filtering. Resolve them against the full
+  // request stream used by buildLedger, including retry copies.
+  let requests: ParsedMessage[] | undefined;
   const results = new Map<string, { content: string | unknown[]; isError: boolean }>();
   for (const msg of messages) {
     if (msg.isSidechain) continue;
@@ -895,7 +902,7 @@ export function computeFindings(
         tokensWasted: streak.tokens,
         turnIndex: streak.turn,
         basis: 'estimated',
-        summary: `${short(streakKey, 60)} — x${streak.count} back-to-back (${env ? 'env loop — same failure each time' : 'no-op loop'}) ${hhmm(streak.start)}–${hhmm(streak.end)}`,
+        summary: `${short(streakKey, 60)} — x${streak.count} back-to-back (${env ? 'env loop — every call failed' : 'no-op loop'}) ${hhmm(streak.start)}–${hhmm(streak.end)}`,
         claims: streak.members.map((m) => ({
           owner: `result:${m.id}`,
           want: m.tok,
@@ -1172,22 +1179,45 @@ export function computeFindings(
       if (stallRounds.length >= th.loopStreakMin) {
         const stallStart = stallRounds[0];
         const stallEnd = stallRounds[stallRounds.length - 1];
-        const stallWasted = stallRounds.reduce((s, r) => s + r.contextSize, 0);
+        const rereadTokens = stallRounds.reduce((s, r) => s + r.contextSize, 0);
+        requests ??= deduplicateByRequestId(messages).filter(
+          (m) =>
+            m.type === 'assistant' &&
+            !m.isSidechain &&
+            !m.isCompactSummary &&
+            !!m.usage &&
+            m.model !== '<synthetic>'
+        );
+        const evidence = assessLowGrowth(
+          Math.max(0, stallEnd.timestamp.getTime() - stallStart.timestamp.getTime()),
+          stallRounds.map(
+            (r) =>
+              requests?.[r.index - 1]?.toolCalls.map(({ id, name, input, inputMissing }) => ({
+                name,
+                input: inputMissing ? undefined : input,
+                result: results.get(id),
+              })) ?? []
+          )
+        );
+        const confirmed = evidence.progress === 'repeated_failure';
         findings.push({
           type: 'stall_streak',
-          kind: 'waste',
-          severity: stallRounds.length >= 5 ? 'high' : 'medium',
-          tokensWasted: stallWasted,
+          kind: confirmed ? 'waste' : 'observation',
+          severity: confirmed && stallRounds.length >= 5 ? 'high' : 'medium',
+          tokensWasted: confirmed ? rereadTokens : 0,
+          lowGrowth: { ...evidence, rereadTokens, rounds: stallRounds.length },
           turnIndex: turn.index,
           basis: 'measured',
-          summary: `stall: ${stallRounds.length} rounds with no context growth re-read ~${formatTokensCompact(stallWasted)} tok (${short(stallStart.tools.join(', ') || 'tool calls', 40)}) ${hhmm(stallStart.timestamp)}–${hhmm(stallEnd.timestamp)}`,
-          claims: stallRounds.map((r) => ({
-            owner: `round:${r.index}`,
-            want: r.contextSize,
-            cap: r.contextSize,
-            billedOn: r.index,
-            ...(pricer.roundRates(r) ?? {}),
-          })),
+          summary: `low growth: ${stallRounds.length} rounds re-read ~${formatTokensCompact(rereadTokens)} tok — ${evidence.reason} (${evidence.confidence} confidence) ${hhmm(stallStart.timestamp)}–${hhmm(stallEnd.timestamp)}`,
+          claims: !confirmed
+            ? undefined
+            : stallRounds.map((r) => ({
+                owner: `round:${r.index}`,
+                want: r.contextSize,
+                cap: r.contextSize,
+                billedOn: r.index,
+                ...(pricer.roundRates(r) ?? {}),
+              })),
         });
       }
       stallRounds = [];

@@ -5,7 +5,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildLedger, computeFindings, turnVerdict } from '../../../src/cli/analyzeSession';
-import type { ParsedMessage } from '../../../src/main/types';
+import { extractToolCalls, extractToolResults } from '../../../src/main/utils/toolExtraction';
+import type { ContentBlock, ParsedMessage } from '../../../src/main/types';
 
 let seq = 0;
 const base = {
@@ -62,11 +63,8 @@ describe('detectCycleFindings', () => {
     const motif = findings.find((f) => f.type === 'cycle_motif');
     expect(motif).toBeDefined();
     expect(motif?.severity).toBe('medium'); // x3 — not yet high
-    // raw claim is Σ context of repeat rounds (rounds 3..8) = 9300, but this
-    // artificial fixture grows only +100/round — the whole turn also reads as
-    // stall_streak (high), which books those rounds first; motif stays visible
-    // with 0 (no double counting)
-    expect(motif?.tokensWasted).toBe(0);
+    // Low growth alone no longer takes the motif's round claims.
+    expect(motif?.tokensWasted).toBe(9300);
   });
 
   it('short alternating sequences stay silent', () => {
@@ -145,4 +143,170 @@ describe('buildLedger turn numbering parity', () => {
     ];
     expect(buildLedger(messages).turns).toHaveLength(2);
   });
+});
+
+describe('low growth on a large cached context (#158)', () => {
+  function analyze(
+    mode: 'failure' | 'work' | 'mixed' | 'changing errors' | 'repeat',
+    customize?: (i: number, request: ParsedMessage, result: ParsedMessage) => void
+  ) {
+    const repeated = mode !== 'work' && mode !== 'mixed';
+    const messages = [msg({ type: 'user', content: 'fix it' })];
+    for (let i = 1; i <= (repeated ? 5 : 6); i++) {
+      const [request, result] = round(
+        i,
+        repeated ? 'test' : `test ${i}`,
+        repeated && mode !== 'changing errors' ? 'same' : `result ${i}`
+      );
+      request.usage = { ...usage(i * 100), cache_read_input_tokens: 500_000 };
+      if (!repeated && i % 2) {
+        request.toolCalls[0].name = 'Edit';
+        request.toolCalls[0].input = { file_path: `file-${i}`, new_string: 'fixed' };
+      }
+      result.toolResults[0].isError =
+        mode === 'failure' || mode === 'changing errors' || (mode === 'mixed' && i === 4);
+      customize?.(i, request, result);
+      messages.push(request, result);
+    }
+    const ledger = buildLedger(messages);
+    const findings = computeFindings(messages, ledger);
+    return { ledger, findings, stall: findings.find((f) => f.type === 'stall_streak') };
+  }
+
+  it.each([
+    { content: '' },
+    { content: '  ' },
+    { content: [] },
+    { content: [{ type: 'text' as const, text: '' }] },
+  ])('does not confirm errors without evidence (%j)', ({ content }) => {
+    const { stall } = analyze('failure', (i, _, result) => {
+      result.toolResults = extractToolResults([
+        { type: 'tool_result', tool_use_id: `c${i}`, is_error: true, content },
+      ]);
+    });
+    expect(stall).toMatchObject({
+      kind: 'observation',
+      tokensWasted: 0,
+      lowGrowth: { progress: 'unknown', rereadTokens: 2_001_400 },
+    });
+  });
+
+  it.each(['missing', 'one missing', 'null', 'explicit'] as const)(
+    'distinguishes unavailable arguments from explicit empty input (%s)',
+    (mode) => {
+      const { stall, findings } = analyze('failure', (i, request) => {
+        const block = { type: 'tool_use', id: `c${i}`, name: 'Bash' };
+        const missing = mode === 'missing' || (mode === 'one missing' && i === 4);
+        // Incomplete JSONL can omit the required input field.
+        request.toolCalls = extractToolCalls([
+          (missing ? block : { ...block, input: mode === 'null' ? null : {} }) as ContentBlock,
+        ]);
+      });
+      const explicit = mode === 'explicit';
+      expect(stall).toMatchObject({
+        kind: explicit ? 'waste' : 'observation',
+        tokensWasted: explicit ? 2_001_400 : 0,
+        lowGrowth: {
+          progress: explicit ? 'repeated_failure' : 'unknown',
+          confidence: explicit ? 'high' : 'low',
+          rereadTokens: 2_001_400,
+        },
+      });
+      expect(findings.map((f) => f.type)).toEqual(
+        expect.arrayContaining(['loop_streak', 'probe_no_progress'])
+      );
+    }
+  );
+
+  it('ignores object key order in arguments and structured errors', () => {
+    const { stall } = analyze('failure', (i, request, result) => {
+      request.toolCalls[0].input =
+        i % 2 ? { command: 'test', timeout: 10 } : { timeout: 10, command: 'test' };
+      result.toolResults[0].content = [
+        i % 2 ? { type: 'text', text: 'failed' } : { text: 'failed', type: 'text' },
+      ];
+    });
+    expect(stall).toMatchObject({
+      tokensWasted: 2_001_400,
+      lowGrowth: { progress: 'repeated_failure' },
+    });
+  });
+
+  it('preserves block order in error results', () => {
+    const { stall } = analyze('failure', (i, _, result) => {
+      result.toolResults[0].content = (i % 2 ? ['a', 'b'] : ['b', 'a']).map((text) => ({
+        type: 'text',
+        text,
+      }));
+    });
+    expect(stall?.lowGrowth?.progress).toBe('unknown');
+  });
+
+  it('does not count reordered identical edits as distinct progress', () => {
+    const { stall, findings } = analyze('repeat', (i, request) => {
+      const entries = Object.entries({
+        file_path: 'f',
+        old_string: 'a',
+        new_string: 'b',
+        replace_all: false,
+      });
+      request.toolCalls[0].name = 'Edit';
+      const offset = i % entries.length;
+      request.toolCalls[0].input = Object.fromEntries([
+        ...entries.slice(offset),
+        ...entries.slice(0, offset),
+      ]);
+    });
+    expect(stall?.lowGrowth?.progress).toBe('unknown');
+    expect(findings.some((f) => f.type === 'loop_streak')).toBe(true);
+  });
+
+  it('keeps the measured exposure of distinct edits and checks out of waste', () => {
+    const { ledger, findings, stall } = analyze('work');
+    expect(ledger.totals.billedTokens).toBe(3_002_400);
+    expect(stall).toMatchObject({
+      kind: 'observation',
+      severity: 'medium',
+      tokensWasted: 0,
+      lowGrowth: {
+        progress: 'observed',
+        confidence: 'medium',
+        rounds: 5,
+        durationMs: 240_000,
+        rereadTokens: 2_502_000,
+      },
+    });
+    expect(turnVerdict(findings, 6, 5)).toBe('normal');
+    expect(findings.some((f) => f.type === 'loop_streak')).toBe(false);
+  });
+
+  it('keeps identical failures and their cycle evidence', () => {
+    const { findings, stall } = analyze('failure');
+    expect(stall).toMatchObject({
+      kind: 'waste',
+      tokensWasted: 2_001_400,
+      lowGrowth: { progress: 'repeated_failure', confidence: 'high', durationMs: 180_000 },
+    });
+    expect(findings.map((f) => f.type)).toEqual(
+      expect.arrayContaining(['loop_streak', 'probe_no_progress'])
+    );
+    expect(turnVerdict(findings, 5, 4)).toBe('cycle-churning');
+  });
+
+  it.each(['mixed', 'changing errors', 'repeat'] as const)(
+    'leaves %s ambiguous for low growth',
+    (mode) => {
+      const { stall, findings } = analyze(mode);
+      expect(stall).toMatchObject({
+        kind: 'observation',
+        tokensWasted: 0,
+        lowGrowth: { progress: 'unknown', confidence: 'low' },
+      });
+      if (mode === 'repeat') {
+        expect(findings.map((f) => f.type)).toEqual(
+          expect.arrayContaining(['loop_streak', 'probe_no_progress'])
+        );
+      }
+    }
+  );
 });

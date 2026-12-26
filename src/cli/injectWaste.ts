@@ -358,12 +358,12 @@ export function injectWaste(type: InjectableType, source: ParsedMessage[]): Inje
       break;
     }
     case 'stall_streak': {
-      // 4 rounds with calls, distinct args, no context growth, tiny output;
+      // 4 rounds with identical failures so low growth is confirmed waste;
       // walls keep base low-delta rounds (delta ≤ 300) from joining
       b.wall('pre');
       for (let i = 0; i < 4; i++) {
         expected += b.ctx; // stall books every stalled round's context
-        b.round('Bash', { input: { command: `${marker} tick-${i}` }, result: `ok ${i}` });
+        b.round('Bash', { input: { command: marker }, result: 'failed', isError: true });
       }
       b.wall('post');
       break;

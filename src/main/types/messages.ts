@@ -33,6 +33,8 @@ export interface ToolCall {
   name: string;
   /** Tool input parameters */
   input: Record<string, unknown>;
+  /** The parser supplied the empty input fallback for an incomplete tool_use. */
+  inputMissing?: true;
   /** Whether this is a Task (subagent) tool call */
   isTask: boolean;
   /** Task description if isTask */

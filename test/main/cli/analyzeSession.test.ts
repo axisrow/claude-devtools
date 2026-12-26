@@ -1077,7 +1077,9 @@ describe('long turns and loop streaks', () => {
     expect(stall?.turnIndex).toBe(1);
     // each stalled round re-read its full context — that is the burn
     const stalledContexts = [1, 2, 3, 4].map((k) => base + 24 * k);
-    expect(stall?.tokensWasted).toBe(stalledContexts.reduce((s, c) => s + c, 0));
+    expect(stall?.lowGrowth?.rereadTokens).toBe(stalledContexts.reduce((s, c) => s + c, 0));
+    expect(stall?.lowGrowth?.progress).toBe('unknown');
+    expect(stall?.tokensWasted).toBe(0);
   });
 
   it('working rounds with real context growth are not a stall streak', () => {
