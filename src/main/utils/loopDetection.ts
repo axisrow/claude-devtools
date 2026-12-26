@@ -11,7 +11,11 @@
 
 import { type ParsedMessage } from '@main/types';
 import { billedRequestKey } from '@main/utils/jsonl';
-import { isStalledRound } from '@shared/constants/loopPolicy';
+import {
+  assessLowGrowth,
+  isStalledRound,
+  type LowGrowthEvidence,
+} from '@shared/constants/loopPolicy';
 import {
   billedTotalTokens,
   inputSideTokens,
@@ -21,6 +25,7 @@ import {
 import { bashStem, normalizeCallKey } from '@shared/utils/callKey';
 
 export interface LoopIncident {
+  lowGrowth?: LowGrowthEvidence;
   /** normalized key of the looping call */
   key: string;
   /** current run length */
@@ -145,6 +150,7 @@ export class LoopDetector {
 }
 
 interface FileStallState {
+  startMs?: number;
   lastContext: number;
   /** billedRequestKey of the last processed request — GLM-proxy fragment dedup */
   lastRequestKey?: string;
@@ -220,6 +226,8 @@ export class StallDetector {
 
       const toolUseId = msg.toolCalls[msg.toolCalls.length - 1]?.id ?? '';
       if (stalled) {
+        const now = new Date(msg.timestamp).getTime();
+        if (!state.streak) state.startMs = now;
         state.streak += 1;
         state.streakTokens += billedTotalTokens(u);
         state.lastToolUseId = toolUseId;
@@ -230,7 +238,8 @@ export class StallDetector {
         ) {
           state.notifiedCount = state.streak;
           incident = {
-            key: 'context stall',
+            key: 'low context growth',
+            lowGrowth: assessLowGrowth(Math.max(0, now - (state.startMs ?? now))),
             count: state.streak,
             tokens: state.streakTokens,
             toolUseId,
