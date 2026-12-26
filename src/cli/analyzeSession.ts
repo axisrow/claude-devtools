@@ -1366,38 +1366,39 @@ export function detectCycleFindings(
   pricer: ResidencyPricer = residencyPricer(ledger)
 ): FindingCandidate[] {
   const findings: FindingCandidate[] = [];
-  // same round source as buildLedger (dedup + filters), retry copies dropped
-  // on both sides — positional zip with ledger.rounds; drift → skip whole
-  // detection (ponytail: the lists have matched on every real session so far)
-  const retryCopies = getRetryCopyMessageIds(messages);
+  // filterLedgerByDate retains buildLedger's original 1-based indices.
+  // Keep retry copies in the source list so they still occupy their slots.
   const msgs = deduplicateByRequestId(messages).filter(
     (m) =>
       m.type === 'assistant' &&
+      !m.isCompactSummary &&
       !m.isSidechain &&
       !!m.usage &&
-      m.model !== '<synthetic>' &&
-      !retryCopies.has(m.uuid)
+      m.model !== '<synthetic>'
   );
-  const ledgerRounds = ledger.rounds.filter((r) => !r.isRetryCopy);
-  if (msgs.length !== ledgerRounds.length) return findings;
-
-  const rounds: CycleRound[] = msgs.map((m, i) => ({
-    turnIndex: ledgerRounds[i].turnIndex,
-    roundIndex: ledgerRounds[i].index,
-    contextSize: ledgerRounds[i].contextSize,
-    timestamp: ledgerRounds[i].timestamp,
-    calls: m.toolCalls.map((c) => {
-      const res = results.get(c.id);
-      const text = res ? resultText(res.content) : '';
-      return {
-        id: c.id,
-        toolName: c.name,
-        key: bashStem(normalizeCallKey(c.name, c.input)),
-        sig: res ? resultSignature(text) : '',
-        tok: res ? estimateResultTokens(res.content) : 0,
-      };
-    }),
-  }));
+  const rounds: CycleRound[] = [];
+  for (const r of ledger.rounds) {
+    if (r.isRetryCopy) continue;
+    const m = msgs[r.index - 1];
+    if (m?.timestamp.getTime() !== r.timestamp.getTime()) return findings;
+    rounds.push({
+      turnIndex: r.turnIndex,
+      roundIndex: r.index,
+      contextSize: r.contextSize,
+      timestamp: r.timestamp,
+      calls: m.toolCalls.map((c) => {
+        const res = results.get(c.id);
+        const text = res ? resultText(res.content) : '';
+        return {
+          id: c.id,
+          toolName: c.name,
+          key: bashStem(normalizeCallKey(c.name, c.input)),
+          sig: res ? resultSignature(text) : '',
+          tok: res ? estimateResultTokens(res.content) : 0,
+        };
+      }),
+    });
+  }
 
   const byTurn = new Map<number, CycleRound[]>();
   for (const r of rounds) {

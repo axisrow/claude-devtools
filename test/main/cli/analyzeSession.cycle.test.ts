@@ -4,7 +4,12 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { buildLedger, computeFindings, turnVerdict } from '../../../src/cli/analyzeSession';
+import {
+  buildLedger,
+  computeFindings,
+  filterLedgerByDate,
+  turnVerdict,
+} from '../../../src/cli/analyzeSession';
 import type { ParsedMessage } from '../../../src/main/types';
 
 let seq = 0;
@@ -100,6 +105,81 @@ describe('detectCycleFindings', () => {
     const findings = computeFindings(messages, buildLedger(messages));
     expect(findings.some((f) => f.type === 'cycle_motif')).toBe(false);
     expect(findings.some((f) => f.type === 'probe_no_progress')).toBe(false);
+  });
+});
+
+describe('cycle diagnostics in a date window', () => {
+  const at = (minute: number) => new Date(base.timestamp.getTime() + minute * 60_000);
+
+  it('keeps the same motif, round sources and probes when only the first round is excluded', () => {
+    const commands = ['edit', 'lint', 'verify'];
+    const messages = turn(
+      ['setup', ...commands, ...commands, ...commands].map((cmd) => ({
+        cmd,
+        result: `done ${cmd}`,
+      }))
+    );
+    messages
+      .filter((m) => m.type === 'assistant')
+      .forEach((m, i) => {
+        m.usage = { ...usage(100 + 500 * i), cache_read_input_tokens: 500_000 };
+      });
+    const full = buildLedger(messages);
+    const window = filterLedgerByDate(full, at(1), at(9));
+    expect(full.rounds).toHaveLength(10);
+    expect(window.rounds).toHaveLength(9);
+
+    const diagnostics = (findings: ReturnType<typeof computeFindings>) =>
+      findings.filter((f) => f.type === 'cycle_motif' || f.type === 'probe_no_progress');
+    const expected = diagnostics(computeFindings(messages, full, undefined, undefined, true));
+    const motif = expected.find((f) => f.type === 'cycle_motif');
+    expect(motif).toMatchObject({ severity: 'medium', tokensWasted: 3_020_100, turnIndex: 1 });
+    expect(motif?.sources?.map((s) => s.round)).toEqual([5, 6, 7, 8, 9, 10]);
+    const probes = expected.filter((f) => f.type === 'probe_no_progress');
+    expect(probes).toHaveLength(3);
+    expect(probes.every((f) => f.tokensWasted === 0)).toBe(true);
+    expect(diagnostics(computeFindings(messages, window, at(1), at(9), true))).toEqual(expected);
+  });
+
+  it('keeps retry slots aligned and drops a motif cut short at either boundary', () => {
+    const commands = ['edit', 'lint', 'verify'];
+    const messages = turn(['setup', ...commands, ...commands, ...commands].map((cmd) => ({ cmd })));
+    const [retry] = round(30, 'ignored');
+    retry.timestamp = at(3);
+    retry.usage = messages[3].usage;
+    messages.splice(4, 0, retry);
+    const full = buildLedger(messages);
+    expect(full.rounds[3].isRetryCopy).toBe(true);
+    const motifs = (since?: Date, until?: Date) =>
+      computeFindings(messages, filterLedgerByDate(full, since, until), since, until).filter(
+        (f) => f.type === 'cycle_motif'
+      );
+    expect(motifs(at(1), at(9))).toHaveLength(1);
+    expect(motifs(at(2))).toEqual([]);
+    expect(motifs(undefined, at(8))).toEqual([]);
+  });
+
+  it('counts only in-window probes within the same turn, including both endpoints', () => {
+    const probe = (i: number) => round(i, 'probe', 'stable');
+    const messages = [
+      msg({ type: 'user', content: 'first' }),
+      ...probe(0),
+      ...probe(1),
+      msg({ type: 'user', timestamp: at(2), content: 'second' }),
+      ...probe(2),
+      ...round(3, 'change'),
+      ...probe(4),
+      ...probe(5),
+    ];
+    const full = buildLedger(messages);
+    const probes = (since: Date, until: Date) =>
+      computeFindings(messages, filterLedgerByDate(full, since, until), since, until).filter(
+        (f) => f.type === 'probe_no_progress'
+      );
+    expect(probes(at(1), at(4))).toMatchObject([
+      { turnIndex: 2, summary: expect.stringContaining('same result x2') },
+    ]);
+    expect(probes(at(1), at(3))).toEqual([]);
   });
 });
 
