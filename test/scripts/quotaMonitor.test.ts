@@ -1518,6 +1518,31 @@ describe('provider samples', () => {
     ).toBeNull();
   });
 
+  it('withholds usage across an observed reset even when the percentage rises', async () => {
+    const root = tmpRoot();
+    write(root, 'reset.jsonl', [
+      { sampledAt: at(-1200), quota: { percentage: 8, resetAt: T0 / 1000 } },
+      { sampledAt: at(-600), quota: { percentage: 10, resetAt: T0 } },
+      { sampledAt: '2026-12-25T14:00:00+08:00', quota: { percentage: 30, resetAt: T0 } },
+      { sampledAt: at(600), quota: { percentage: 35, resetAt: 1e30 } },
+    ]);
+    const args = ['provider', '--samples', join(root, 'reset.jsonl')];
+    const now = T0 + 10 * 60_000;
+    const json = await exec([...args, '--json'], now);
+    expect(json.code).toBe(0);
+    const { samples, deltas, events } = JSON.parse(json.out);
+    expect(samples[0].resetAt).toBe(at(0));
+    expect(samples[1].resetAt).toBe(samples[0].resetAt);
+    expect(samples[3].resetAt).toBeNull();
+    expect(deltas[0]).toMatchObject({ reset: false, deltaPct: 2 });
+    expect(deltas[1]).toMatchObject({ reset: true, deltaPct: null, pctPerMin: null });
+    expect(deltas[2]).toMatchObject({ reset: false, deltaPct: 5 });
+    expect(events).toEqual([expect.stringContaining('sample_reset')]);
+    const table = await exec(args, now);
+    expect(table.out).toContain('sample_reset');
+    expect(table.out).not.toContain('percentage dropped');
+  });
+
   it('provider command: table, unknowns, stale and reset events', async () => {
     const root = tmpRoot();
     const file = join(root, 'samples.json');
