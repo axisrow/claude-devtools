@@ -51,7 +51,7 @@ export interface SampleDelta {
   /** measured percentage points — never estimated; null across a reset or when a time is unknown */
   deltaPct: number | null;
   pctPerMin: number | null;
-  /** the percentage dropped: a new provider window started (manual or scheduled — not observable from samples) */
+  /** the percentage dropped or the previous sample’s reported reset was crossed */
   reset: boolean;
 }
 
@@ -94,7 +94,8 @@ function timeOf(v: unknown): string | null {
   const n = num(v);
   if (n !== null) {
     // epoch seconds vs milliseconds — both occur in provider payloads
-    return new Date(n > 1e14 ? n : n > 1e9 ? n * 1000 : n).toISOString();
+    const date = new Date(Math.abs(n) < 1e11 ? n * 1000 : n);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
   }
   return typeof v === 'string' && v.trim() !== '' && Number.isFinite(Date.parse(v)) ? v : null;
 }
@@ -322,7 +323,12 @@ export function sampleDeltas(samples: ProviderSample[]): SampleDelta[] {
       continue;
     }
     const minutes = (b.sampledAtMs - a.sampledAtMs) / 60_000;
-    const reset = a.quotaPct !== null && b.quotaPct !== null && b.quotaPct < a.quotaPct;
+    // A busy new window may already exceed the old reading. Count the
+    // boundary once, on arrival, even if the next sample repeats it.
+    const resetAt = a.resetAt === null ? null : Date.parse(a.resetAt);
+    const reset =
+      (resetAt !== null && a.sampledAtMs < resetAt && resetAt <= b.sampledAtMs) ||
+      (a.quotaPct !== null && b.quotaPct !== null && b.quotaPct < a.quotaPct);
     const deltaPct =
       reset || a.quotaPct === null || b.quotaPct === null ? null : round2(b.quotaPct - a.quotaPct);
     out.push({
@@ -390,7 +396,7 @@ export function sampleEvents(
   for (const d of sampleDeltas(samples)) {
     if (d.reset)
       out.push(
-        `sample_reset  ${d.from ?? 'unknown'} → ${d.to ?? 'unknown'}  quota percentage dropped — new provider window (manual or scheduled reset, not observable from samples)`
+        `sample_reset  ${d.from ?? 'unknown'} → ${d.to ?? 'unknown'}  new provider window — delta unavailable`
       );
   }
   const known = samples.filter((s) => s.sampledAtMs !== null);

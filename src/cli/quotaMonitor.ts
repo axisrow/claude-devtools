@@ -1495,7 +1495,7 @@ export function formatCompare(c: CompareResult, top = 20): string[] {
 
 /** One measured delta between provider samples — never an estimate. */
 function deltaText(d: ReturnType<typeof sampleDeltas>[number]): string {
-  if (d.reset) return 'RESET — quota percentage dropped, new provider window';
+  if (d.reset) return 'RESET — new provider window, delta unavailable';
   if (d.deltaPct === null) return 'not measurable (missing quota percentage or capture time)';
   const sign = d.deltaPct > 0 ? '+' : '';
   return `${sign}${d.deltaPct} pts in ${n01(d.minutes ?? 0)} min (${n01(d.pctPerMin ?? 0)} pts/min, measured)`;

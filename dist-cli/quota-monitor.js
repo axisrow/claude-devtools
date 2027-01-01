@@ -26,7 +26,8 @@ const num = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
 function timeOf(v) {
   const n = num(v);
   if (n !== null) {
-    return new Date(n > 1e14 ? n : n > 1e9 ? n * 1e3 : n).toISOString();
+    const date = new Date(Math.abs(n) < 1e11 ? n * 1e3 : n);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
   }
   return typeof v === "string" && v.trim() !== "" && Number.isFinite(Date.parse(v)) ? v : null;
 }
@@ -206,7 +207,8 @@ function sampleDeltas(samples) {
       continue;
     }
     const minutes = (b.sampledAtMs - a.sampledAtMs) / 6e4;
-    const reset = a.quotaPct !== null && b.quotaPct !== null && b.quotaPct < a.quotaPct;
+    const resetAt = a.resetAt === null ? null : Date.parse(a.resetAt);
+    const reset = resetAt !== null && a.sampledAtMs < resetAt && resetAt <= b.sampledAtMs || a.quotaPct !== null && b.quotaPct !== null && b.quotaPct < a.quotaPct;
     const deltaPct = reset || a.quotaPct === null || b.quotaPct === null ? null : round2(b.quotaPct - a.quotaPct);
     out.push({
       from: a.sampledAt,
@@ -253,7 +255,7 @@ function sampleEvents(samples, nowMs, staleMinutes) {
   for (const d of sampleDeltas(samples)) {
     if (d.reset)
       out.push(
-        `sample_reset  ${d.from ?? "unknown"} → ${d.to ?? "unknown"}  quota percentage dropped — new provider window (manual or scheduled reset, not observable from samples)`
+        `sample_reset  ${d.from ?? "unknown"} → ${d.to ?? "unknown"}  new provider window — delta unavailable`
       );
   }
   const known = samples.filter((s) => s.sampledAtMs !== null);
@@ -1140,7 +1142,7 @@ function formatCompare(c, top = 20) {
   return L;
 }
 function deltaText(d) {
-  if (d.reset) return "RESET — quota percentage dropped, new provider window";
+  if (d.reset) return "RESET — new provider window, delta unavailable";
   if (d.deltaPct === null) return "not measurable (missing quota percentage or capture time)";
   const sign = d.deltaPct > 0 ? "+" : "";
   return `${sign}${d.deltaPct} pts in ${n01(d.minutes ?? 0)} min (${n01(d.pctPerMin ?? 0)} pts/min, measured)`;
